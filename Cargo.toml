@@ -1,0 +1,64 @@
+[workspace]
+members = ["crates/testbed"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/rurueuh/waf-gateway"
+authors = ["Rurueuh"]
+
+[workspace.dependencies]
+bytes = "1.7"
+tokio = { version = "1.40", features = ["rt-multi-thread", "net", "io-util", "macros", "sync", "time", "signal"] }
+hyper = { version = "1.4", features = ["server", "client", "http1", "http2"] }
+hyper-util = { version = "0.1.7", features = ["tokio", "server", "server-auto", "server-graceful", "client", "client-legacy", "http1", "http2"] }
+http-body-util = "0.1"
+http = "1.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+clap = { version = "4.5", features = ["derive"] }
+anyhow = "1"
+
+[package]
+name = "waf-gateway"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Runs the WAF engine in front of web applications: forward-auth service, reverse proxy, shared mode for several projects"
+
+[dependencies]
+bytes.workspace = true
+tokio.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+waf-core = { git = "https://github.com/rurueuh/WAF", tag = "v0.2.0" }
+waf-dsl = { git = "https://github.com/rurueuh/WAF", tag = "v0.2.0" }
+waf-parsers = { git = "https://github.com/rurueuh/WAF", tag = "v0.2.0" }
+waf-rules = { git = "https://github.com/rurueuh/WAF", tag = "v0.2.0" }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+debug = "line-tables-only"

@@ -1,0 +1,125 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: waf
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: waf
+  namespace: waf
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: waf-tenants
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: waf-tenants
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: waf-tenants
+subjects:
+  - kind: ServiceAccount
+    name: waf
+    namespace: waf
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: waf
+  namespace: waf
+spec:
+  updateStrategy:
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector:
+    matchLabels: {app: waf}
+  template:
+    metadata:
+      labels: {app: waf}
+    spec:
+      serviceAccountName: waf
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: tenants-first
+          image: ghcr.io/kiwigrid/k8s-sidecar:2.8.4
+          env:
+            - {name: METHOD, value: LIST}
+            - {name: LABEL, value: waf-tenant}
+            - {name: FOLDER, value: /tenants}
+            - {name: RESOURCE, value: configmap}
+            - {name: NAMESPACE, value: ALL}
+            - {name: UNIQUE_FILENAMES, value: "true"}
+          volumeMounts: [{name: tenants, mountPath: /tenants}]
+        - name: tenants-watch
+          image: ghcr.io/kiwigrid/k8s-sidecar:2.8.4
+          restartPolicy: Always
+          env:
+            - {name: METHOD, value: WATCH}
+            - {name: LABEL, value: waf-tenant}
+            - {name: FOLDER, value: /tenants}
+            - {name: RESOURCE, value: configmap}
+            - {name: NAMESPACE, value: ALL}
+            - {name: UNIQUE_FILENAMES, value: "true"}
+          volumeMounts: [{name: tenants, mountPath: /tenants}]
+      containers:
+        - name: waf
+          image: ghcr.io/rurueuh/waf-gateway:0.1.0
+          args: [shared, --tenants-dir, /tenants, --log-format, json]
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 384Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts: [{name: tenants, mountPath: /tenants, readOnly: true}]
+      volumes:
+        - name: tenants
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: waf
+  namespace: waf
+spec:
+  selector: {app: waf}
+  trafficDistribution: PreferSameNode
+  ports: [{port: 8080}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shop-waf-tenant
+  namespace: shop
+  labels: {waf-tenant: "true"}
+data:
+  tenant.json: |
+    {"disabled": [942106], "exceptions": ["942100=/api/upload"]}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: waf
+  namespace: shop
+spec:
+  forwardAuth:
+    address: http://waf.waf.svc.cluster.local:8080/check/shop/enforce
+    forwardBody: true
+    maxBodySize: 1048576

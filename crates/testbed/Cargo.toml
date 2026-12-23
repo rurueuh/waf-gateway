@@ -1,0 +1,28 @@
+[package]
+name = "waf-gateway-testbed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Deliberately vulnerable backend and attack-suite runner for exercising the WAF end to end"
+
+[[bin]]
+name = "waf-gateway-testbed"
+path = "src/main.rs"
+
+[dependencies]
+tokio.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+http.workspace = true
+bytes.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
