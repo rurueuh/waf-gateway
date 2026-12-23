@@ -45,10 +45,10 @@ anyhow.workspace = true
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-waf-core = { git = "https://github.com/rurueuh/WAF", tag = "v0.2.0" }
-waf-dsl = { git = "https://github.com/rurueuh/WAF", tag = "v0.2.0" }
-waf-parsers = { git = "https://github.com/rurueuh/WAF", tag = "v0.2.0" }
-waf-rules = { git = "https://github.com/rurueuh/WAF", tag = "v0.2.0" }
+waf-core = { git = "https://github.com/rurueuh/WAF", tag = "v0.2.1" }
+waf-dsl = { git = "https://github.com/rurueuh/WAF", tag = "v0.2.1" }
+waf-parsers = { git = "https://github.com/rurueuh/WAF", tag = "v0.2.1" }
+waf-rules = { git = "https://github.com/rurueuh/WAF", tag = "v0.2.1" }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
