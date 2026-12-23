@@ -10,7 +10,7 @@ struct Sample {
     text: &'static str,
 }
 
-pub async fn run(waf: &str, verbose: bool) {
+pub async fn run(waf: &str, verbose: bool) -> usize {
     let client: Client<HttpConnector, Full<Bytes>> =
         Client::builder(TokioExecutor::new()).build_http();
     let samples = corpus();
@@ -67,6 +67,8 @@ pub async fn run(waf: &str, verbose: bool) {
         }
         println!();
     }
+
+    blocked
 }
 
 async fn probe(

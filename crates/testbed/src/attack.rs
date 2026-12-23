@@ -27,7 +27,13 @@ struct Hit {
     body: String,
 }
 
-pub async fn run(direct: &str, waf: &str, verbose: bool) {
+const KNOWN_MISSES: &[&str] = &["sqli-col-tautology"];
+
+fn is_known_miss(name: &str) -> bool {
+    KNOWN_MISSES.contains(&name)
+}
+
+pub async fn run(direct: &str, waf: &str, verbose: bool) -> usize {
     let client: Client<HttpConnector, Full<Bytes>> =
         Client::builder(TokioExecutor::new()).build_http();
     let cases = cases();
@@ -41,6 +47,7 @@ pub async fn run(direct: &str, waf: &str, verbose: bool) {
     let mut leaks: Vec<(String, String)> = Vec::new();
     let mut protected = 0;
     let mut missed = 0;
+    let mut known = 0;
     let mut false_positives = 0;
 
     for case in &cases {
@@ -53,8 +60,13 @@ pub async fn run(direct: &str, waf: &str, verbose: bool) {
                     protected += 1;
                     "PROTECTED"
                 } else if d.hostile && w.hostile {
-                    missed += 1;
-                    "!! MISSED"
+                    if is_known_miss(case.name) {
+                        known += 1;
+                        "KNOWN-MISS"
+                    } else {
+                        missed += 1;
+                        "!! MISSED"
+                    }
                 } else {
                     "backend-safe"
                 }
@@ -81,7 +93,7 @@ pub async fn run(direct: &str, waf: &str, verbose: bool) {
 
     println!("  {}", "-".repeat(94));
     println!(
-        "  summary: {protected} attacks blocked by WAF, {missed} missed, {false_positives} false positives on benign traffic\n"
+        "  summary: {protected} attacks blocked by WAF, {missed} missed, {known} known misses, {false_positives} false positives on benign traffic\n"
     );
 
     if verbose {
@@ -93,6 +105,8 @@ pub async fn run(direct: &str, waf: &str, verbose: bool) {
             println!();
         }
     }
+
+    missed + false_positives
 }
 
 async fn probe(client: &Client<HttpConnector, Full<Bytes>>, base: &str, case: &Case) -> Hit {

@@ -80,21 +80,32 @@ fn main() -> Result<()> {
             waf,
             verbose,
         } => {
-            runtime.block_on(attack::run(&direct, &waf, verbose));
+            gate(
+                "attack",
+                runtime.block_on(attack::run(&direct, &waf, verbose)),
+            );
         }
         Command::Client { waf, verbose } => {
-            runtime.block_on(client::run(&waf, verbose));
+            gate("client", runtime.block_on(client::run(&waf, verbose)));
         }
         Command::Sqli {
             direct,
             waf,
             verbose,
         } => {
-            runtime.block_on(sqli::run(&direct, &waf, verbose));
+            gate("sqli", runtime.block_on(sqli::run(&direct, &waf, verbose)));
         }
         Command::Benign { waf, verbose } => {
-            runtime.block_on(benign::run(&waf, verbose));
+            gate("benign", runtime.block_on(benign::run(&waf, verbose)));
         }
     }
     Ok(())
+}
+
+fn gate(suite: &str, failures: usize) {
+    if failures > 0 {
+        eprintln!("{suite}: {failures} gate failure(s) -> FAIL");
+        std::process::exit(1);
+    }
+    println!("  {suite}: gate clean");
 }
