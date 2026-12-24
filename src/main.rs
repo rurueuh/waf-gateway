@@ -61,6 +61,8 @@ struct Common {
 struct AuthzArgs {
     #[command(flatten)]
     common: Common,
+    #[arg(long, help = "do not inspect the content of binary uploads")]
+    allow_binary_uploads: bool,
     #[arg(long, default_value = "0.0.0.0:8080")]
     listen: SocketAddr,
 }
@@ -109,7 +111,10 @@ struct ServeArgs {
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Authz(args) => {
-            let engine = args.common.engine()?;
+            let engine = args
+                .common
+                .engine()?
+                .with_binary_uploads(args.allow_binary_uploads);
             run(waf_gateway::serve_authz(args.listen, engine))
         }
         Command::Shared(args) => {

@@ -793,6 +793,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "memchr",
  "serde",
  "serde_json",
  "thiserror",

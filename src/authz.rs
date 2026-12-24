@@ -3,6 +3,7 @@ use crate::error::ProxyError;
 use crate::metrics::Metrics;
 use crate::pipeline::{http_version, would_block};
 use crate::proxy::status_response;
+use crate::uploads;
 use bytes::{Bytes, BytesMut};
 use http::request::Parts;
 use http::{HeaderValue, Method, StatusCode};
@@ -38,6 +39,7 @@ pub struct AuthzEngine {
     config: EngineConfig,
     disabled: Arc<[u32]>,
     exceptions: Arc<[waf_dsl::PathException]>,
+    binary_uploads: bool,
     metrics: Arc<Metrics>,
     block_page: Arc<str>,
 }
@@ -56,6 +58,7 @@ impl AuthzEngine {
             config,
             disabled: Arc::from(disabled),
             exceptions: Arc::from(Vec::new()),
+            binary_uploads: false,
             metrics: Arc::new(Metrics::default()),
             block_page: Arc::from(block_page.unwrap_or_else(|| block::DEFAULT_PAGE.to_owned())),
         }
@@ -63,6 +66,11 @@ impl AuthzEngine {
 
     pub fn with_exceptions(mut self, exceptions: Vec<waf_dsl::PathException>) -> Self {
         self.exceptions = Arc::from(exceptions);
+        self
+    }
+
+    pub fn with_binary_uploads(mut self, allowed: bool) -> Self {
+        self.binary_uploads = allowed;
         self
     }
 
@@ -116,6 +124,7 @@ pub(crate) struct Scope<'a> {
     pub metrics: &'a Metrics,
     pub block_page: &'a str,
     pub project: Option<&'a str>,
+    pub binary_uploads: bool,
 }
 
 pub async fn serve_authz(addr: SocketAddr, engine: AuthzEngine) -> Result<(), ProxyError> {
@@ -230,6 +239,7 @@ async fn handle(engine: AuthzEngine, req: Request<Incoming>) -> Response<Full<By
                 metrics: &engine.metrics,
                 block_page: &engine.block_page,
                 project: None,
+                binary_uploads: engine.binary_uploads,
             };
             let mode = p.trim_start_matches("/check").trim_start_matches('/');
             check(scope, mode, req).await
@@ -360,6 +370,11 @@ pub(crate) async fn check(
                 tracing::warn!(error = %err, "forwarded body read failed");
                 return status_response(StatusCode::BAD_REQUEST, "{\"error\":\"body\"}\n");
             }
+        };
+        let body = if scope.binary_uploads {
+            uploads::without_binary_uploads(&parts.headers, body)
+        } else {
+            body
         };
         evaluate_body(scope.program, config, &parts, &fwd, body, &mut verdict);
     }

@@ -5,6 +5,7 @@ pub mod metrics;
 pub mod pipeline;
 pub mod proxy;
 pub mod shared;
+mod uploads;
 
 pub use authz::{serve_authz, AuthzEngine};
 pub use error::ProxyError;

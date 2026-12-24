@@ -41,6 +41,8 @@ struct TenantConfig {
     exceptions: Vec<String>,
     #[serde(default)]
     max_body: Option<usize>,
+    #[serde(default)]
+    binary_uploads: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -54,6 +56,7 @@ struct Tenant {
     raw: Vec<u8>,
     program: Arc<Program>,
     config: EngineConfig,
+    binary_uploads: bool,
     healthy: bool,
 }
 
@@ -206,13 +209,14 @@ impl SharedEngine {
             .map_err(|e| e.to_string())
             .and_then(|c| {
                 let program = self.compile(&c.key(), programs)?;
-                Ok((program, self.config_of(&c)))
+                Ok((program, self.config_of(&c), c.binary_uploads))
             });
         match loaded {
-            Ok((program, config)) => Tenant {
+            Ok((program, config, binary_uploads)) => Tenant {
                 raw,
                 program,
                 config,
+                binary_uploads,
                 healthy: true,
             },
             Err(error) => {
@@ -226,6 +230,7 @@ impl SharedEngine {
                         raw,
                         program: p.program.clone(),
                         config: p.config,
+                        binary_uploads: p.binary_uploads,
                         healthy: false,
                     };
                 }
@@ -245,6 +250,7 @@ impl SharedEngine {
                         .compile(&without_rules, programs)
                         .unwrap_or_else(|_| self.base.program_arc()),
                     config: self.config_of(&config),
+                    binary_uploads: config.binary_uploads,
                     healthy: false,
                 }
             }
@@ -338,6 +344,7 @@ impl SharedEngine {
             metrics: &usage.metrics,
             block_page: self.base.block_page(),
             project: Some(name),
+            binary_uploads: tenant.as_ref().is_some_and(|t| t.binary_uploads),
         };
         check(scope, mode, req).await
     }
@@ -600,5 +607,16 @@ mod tests {
         assert!(e.reserve(&quiet, 16 * 1024).await.is_some());
         drop(held);
         assert!(e.reserve(&noisy, 1024 * 1024).await.is_some());
+    }
+
+    #[test]
+    fn binary_uploads_are_a_choice_of_each_project() {
+        let dir = TempDir::new("uploads");
+        dir.write("shop", r#"{"binaryUploads": true}"#);
+        dir.write("blog", "{}");
+        let engine = engine(&dir);
+        engine.reload();
+        assert!(engine.tenant("shop").unwrap().binary_uploads);
+        assert!(!engine.tenant("blog").unwrap().binary_uploads);
     }
 }
