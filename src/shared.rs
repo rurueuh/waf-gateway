@@ -1,4 +1,4 @@
-use crate::authz::{check, serve_requests, text_response, AuthzEngine, Scope};
+use crate::authz::{check, discard, serve_requests, text_response, AuthzEngine, Scope};
 use crate::error::ProxyError;
 use crate::metrics::{render_all, Metrics};
 use crate::proxy::status_response;
@@ -324,6 +324,7 @@ impl SharedEngine {
                 Some(held) => Some(held),
                 None => {
                     tracing::warn!(project = name, bytes = expected, "body budget exhausted");
+                    discard(req.into_body(), config.max_body_inspect).await;
                     return status_response(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "{\"error\":\"overloaded\"}\n",

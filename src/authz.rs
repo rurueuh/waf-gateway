@@ -351,7 +351,9 @@ pub(crate) async fn check(
     let (parts, incoming) = req.into_parts();
     let fwd = Forwarded::from_parts(&parts);
     let mut verdict = evaluate_head(scope.program, config, &parts, &fwd);
-    if !(enforce && verdict.is_blocking()) {
+    if enforce && verdict.is_blocking() {
+        discard(incoming, config.max_body_inspect).await;
+    } else {
         let body = match buffer_prefix(incoming, config.max_body_inspect).await {
             Ok(b) => b,
             Err(err) => {
@@ -695,6 +697,19 @@ async fn buffer_prefix(mut body: Incoming, limit: usize) -> Result<Bytes, ProxyE
     Ok(buf.freeze())
 }
 
+pub(crate) async fn discard(mut body: Incoming, limit: usize) {
+    let read = async {
+        let mut seen = 0usize;
+        while let Some(Ok(frame)) = body.frame().await {
+            seen = seen.saturating_add(frame.data_ref().map_or(0, Bytes::len));
+            if seen > limit {
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(DRAIN, read).await;
+}
+
 fn rule_name(program: &Program, id: u32) -> &str {
     program
         .rules
@@ -997,5 +1012,39 @@ mod tests {
         let prog = waf_dsl::compile_str_filtered(RULES, 50, &[942100]).unwrap();
         assert!(prog.rules.iter().all(|r| r.id != 942100));
         assert_eq!(prog.rules.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn blocked_request_is_answered_after_its_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let engine = AuthzEngine::new(
+            program(),
+            RULES.to_owned(),
+            EngineConfig::default(),
+            Vec::new(),
+            None,
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(serve_until(
+            listener,
+            move |req| handle(engine.clone(), req),
+            std::future::pending(),
+            DRAIN,
+        ));
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let half = vec![b'a'; 100_000];
+        let head = format!(
+            "POST /check/enforce HTTP/1.1\r\nhost: waf\r\nx-forwarded-uri: /admin\r\nx-forwarded-for: 203.0.113.9\r\ncontent-length: {}\r\n\r\n",
+            half.len() * 2
+        );
+        client.write_all(head.as_bytes()).await.unwrap();
+        client.write_all(&half).await.unwrap();
+        let mut answer = [0u8; 12];
+        let early = tokio::time::timeout(Duration::from_millis(300), client.read(&mut answer));
+        assert!(early.await.is_err());
+        client.write_all(&half).await.unwrap();
+        client.read_exact(&mut answer).await.unwrap();
+        assert_eq!(&answer, b"HTTP/1.1 403");
     }
 }
