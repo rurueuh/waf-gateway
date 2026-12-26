@@ -76,7 +76,7 @@ spec:
           volumeMounts: [{name: tenants, mountPath: /tenants}]
       containers:
         - name: waf
-          image: ghcr.io/rurueuh/waf-gateway:0.1.0
+          image: ghcr.io/rurueuh/waf-gateway:latest
           args: [shared, --tenants-dir, /tenants, --log-format, json]
           ports: [{containerPort: 8080}]
           readinessProbe:

@@ -132,7 +132,9 @@ pub async fn run(waf: &str, verbose: bool) -> usize {
             let shown: String = text.chars().take(50).collect();
             println!("  {cat:<32}{status:<8}{shown}");
         }
-        println!("\n  each row is benign traffic the WAF wrongly blocked; hand to the blue team.\n");
+        println!(
+            "\n  each row is benign traffic the WAF wrongly blocked; hand to the blue team.\n"
+        );
     } else {
         println!("\n  no false positives: every legitimate request passed the WAF.\n");
     }

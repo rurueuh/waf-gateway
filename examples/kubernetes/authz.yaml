@@ -16,7 +16,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: waf
-          image: ghcr.io/rurueuh/waf-gateway:0.1.0
+          image: ghcr.io/rurueuh/waf-gateway:latest
           ports: [{containerPort: 8080}]
           readinessProbe:
             httpGet: {path: /healthz, port: 8080}

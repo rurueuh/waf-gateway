@@ -173,7 +173,9 @@ pub async fn run(direct: &str, waf: &str, verbose: bool) -> usize {
             let shown: String = payload.chars().take(50).collect();
             println!("  {label:<40}{shown}");
         }
-        println!("\n  each row leaks on the backend yet the WAF allowed it; hand to the blue team.\n");
+        println!(
+            "\n  each row leaks on the backend yet the WAF allowed it; hand to the blue team.\n"
+        );
     } else {
         println!("\n  no live bypasses: every payload that exploits the backend is blocked by the WAF.\n");
     }
