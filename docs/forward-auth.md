@@ -62,6 +62,13 @@ default.
 
 A body larger than `--max-body` is checked up to that size.
 
+## Memory
+
+At most 32 MiB of bodies are held at once (`--body-budget`), and 60 MiB are used to decode them
+(`--decode-budget`). A request that waits for more than 5 seconds gets `503`. A memory limit of 128 MiB is enough
+for bodies up to 10 MB with the included rules. Rules with many decoding functions need more: a body that does not
+fit in the decode budget is refused with `413`, and a warning at the start gives the largest size.
+
 ## Large uploads with Traefik
 
 Traefik answers `401` by itself when a body is larger than `maxBodySize`. To accept large files, use two

@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use waf_core::{EngineConfig, Mode, Program};
 use waf_dsl::PathException;
+use waf_gateway::Limits;
+
+const MIB: usize = 1024 * 1024;
 
 #[derive(Parser)]
 #[command(
@@ -63,6 +66,18 @@ struct AuthzArgs {
     common: Common,
     #[arg(long, help = "do not inspect the content of binary uploads")]
     allow_binary_uploads: bool,
+    #[arg(
+        long,
+        default_value_t = Limits::one_application().body_budget / MIB,
+        help = "MiB of request bodies held at once"
+    )]
+    body_budget: usize,
+    #[arg(
+        long,
+        default_value_t = Limits::one_application().decode_budget / MIB,
+        help = "MiB used at once to decode bodies"
+    )]
+    decode_budget: usize,
     #[arg(long, default_value = "0.0.0.0:8080")]
     listen: SocketAddr,
 }
@@ -86,10 +101,16 @@ struct SharedArgs {
     tenant_file: String,
     #[arg(
         long,
-        default_value_t = 128,
+        default_value_t = Limits::several_projects().body_budget / MIB,
         help = "MiB of request bodies held at once; one project gets a quarter at most"
     )]
     body_budget: usize,
+    #[arg(
+        long,
+        default_value_t = Limits::several_projects().decode_budget / MIB,
+        help = "MiB used at once to decode bodies; one project gets half at most"
+    )]
+    decode_budget: usize,
     #[arg(
         long,
         default_value_t = 2,
@@ -114,17 +135,26 @@ fn main() -> Result<()> {
             let engine = args
                 .common
                 .engine()?
-                .with_binary_uploads(args.allow_binary_uploads);
+                .with_binary_uploads(args.allow_binary_uploads)
+                .with_limits(Limits {
+                    body_budget: budget(args.body_budget),
+                    decode_budget: budget(args.decode_budget),
+                    ..Limits::one_application()
+                });
             run(waf_gateway::serve_authz(args.listen, engine))
         }
         Command::Shared(args) => {
             let options = waf_gateway::SharedOptions {
                 dir: args.tenants_dir,
                 file: args.tenant_file,
-                body_budget: args.body_budget.clamp(1, 65_536) * 1024 * 1024,
                 reload_every: Duration::from_secs(args.reload_every.max(1)),
             };
-            let engine = waf_gateway::SharedEngine::new(args.common.engine()?, options);
+            let base = args.common.engine()?.with_limits(Limits {
+                body_budget: budget(args.body_budget),
+                decode_budget: budget(args.decode_budget),
+                ..Limits::several_projects()
+            });
+            let engine = waf_gateway::SharedEngine::new(base, options);
             run(waf_gateway::serve_shared(args.listen, engine))
         }
         Command::Serve(args) => {
@@ -136,6 +166,10 @@ fn main() -> Result<()> {
             run(waf_gateway::serve(args.listen, engine))
         }
     }
+}
+
+fn budget(mib: usize) -> usize {
+    mib.clamp(1, 65_536) * MIB
 }
 
 fn run(

@@ -1,11 +1,14 @@
-use crate::authz::{check, discard, serve_requests, text_response, AuthzEngine, Scope};
+use crate::authz::{
+    check, serve_requests, text_response, warn_about_large_bodies, AuthzEngine, Scope,
+};
 use crate::error::ProxyError;
+use crate::gate::{Gate, Share};
 use crate::metrics::{render_all, Metrics};
 use crate::proxy::status_response;
 use bytes::Bytes;
 use http::{Method, StatusCode};
 use http_body_util::Full;
-use hyper::body::{Body, Incoming};
+use hyper::body::Incoming;
 use hyper::{Request, Response};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
@@ -14,19 +17,15 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use waf_core::{EngineConfig, Program};
 use waf_dsl::PathException;
 
 const MAX_CONFIG_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_TENANT_BODY: usize = 16 * 1024 * 1024;
-const PERMIT_BYTES: usize = 1024;
-const BUDGET_WAIT: Duration = Duration::from_secs(5);
 
 pub struct SharedOptions {
     pub dir: PathBuf,
     pub file: String,
-    pub body_budget: usize,
     pub reload_every: Duration,
 }
 
@@ -62,7 +61,7 @@ struct Tenant {
 
 struct Usage {
     metrics: Metrics,
-    budget: Arc<Semaphore>,
+    share: Share,
 }
 
 pub struct SharedEngine {
@@ -70,8 +69,7 @@ pub struct SharedEngine {
     options: SharedOptions,
     tenants: RwLock<HashMap<String, Arc<Tenant>>>,
     usage: Mutex<BTreeMap<String, Arc<Usage>>>,
-    budget: Arc<Semaphore>,
-    tenant_permits: usize,
+    gate: Arc<Gate>,
 }
 
 pub fn valid_tenant(name: &str) -> bool {
@@ -91,17 +89,11 @@ fn tenant_of_file(name: &str, file: &str) -> Option<String> {
     (valid_tenant(tenant) && rest == expected).then(|| tenant.to_owned())
 }
 
-fn permits(bytes: usize) -> usize {
-    bytes.div_ceil(PERMIT_BYTES)
-}
-
 impl SharedEngine {
     pub fn new(base: AuthzEngine, options: SharedOptions) -> Self {
-        let total = permits(options.body_budget).max(1);
         Self {
+            gate: base.gate(),
             base,
-            budget: Arc::new(Semaphore::new(total)),
-            tenant_permits: (total / 4).max(1),
             options,
             tenants: RwLock::new(HashMap::new()),
             usage: Mutex::new(BTreeMap::new()),
@@ -115,7 +107,7 @@ impl SharedEngine {
             .or_insert_with(|| {
                 Arc::new(Usage {
                     metrics: Metrics::default(),
-                    budget: Arc::new(Semaphore::new(self.tenant_permits)),
+                    share: self.gate.share(),
                 })
             })
             .clone()
@@ -191,6 +183,7 @@ impl SharedEngine {
                 continue;
             }
             let tenant = self.load(&name, raw, previous, &mut programs);
+            warn_about_large_bodies(&self.gate, &tenant.program, tenant.config, Some(&name));
             next.insert(name, Arc::new(tenant));
         }
         let count = next.len();
@@ -290,21 +283,6 @@ impl SharedEngine {
         config
     }
 
-    async fn reserve(
-        &self,
-        usage: &Usage,
-        need: usize,
-    ) -> Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)> {
-        let need = permits(need).min(self.tenant_permits) as u32;
-        let own = usage.budget.clone().acquire_many_owned(need);
-        let wait = async {
-            let own = own.await.ok()?;
-            let all = self.budget.clone().acquire_many_owned(need).await.ok()?;
-            Some((own, all))
-        };
-        tokio::time::timeout(BUDGET_WAIT, wait).await.ok()?
-    }
-
     async fn check(&self, name: &str, mode: &str, req: Request<Incoming>) -> Response<Full<Bytes>> {
         let tenant = self.tenant(name);
         let (program, config) = match &tenant {
@@ -316,35 +294,16 @@ impl SharedEngine {
         } else {
             self.usage("unknown")
         };
-        let expected = req
-            .body()
-            .size_hint()
-            .upper()
-            .map_or(config.max_body_inspect, |n| {
-                (n as usize).min(config.max_body_inspect)
-            });
-        let _held = if expected == 0 {
-            None
-        } else {
-            match self.reserve(&usage, expected).await {
-                Some(held) => Some(held),
-                None => {
-                    tracing::warn!(project = name, bytes = expected, "body budget exhausted");
-                    discard(req.into_body(), config.max_body_inspect).await;
-                    return status_response(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "{\"error\":\"overloaded\"}\n",
-                    );
-                }
-            }
-        };
+        let block_page = self.base.block_page();
         let scope = Scope {
             program: &program,
             config,
             metrics: &usage.metrics,
-            block_page: self.base.block_page(),
+            block_page: &block_page,
             project: Some(name),
             binary_uploads: tenant.as_ref().is_some_and(|t| t.binary_uploads),
+            gate: &self.gate,
+            share: &usage.share,
         };
         check(scope, mode, req).await
     }
@@ -488,7 +447,6 @@ mod tests {
             SharedOptions {
                 dir: dir.0.clone(),
                 file: "{tenant}-waf-tenant".to_owned(),
-                body_budget: 64 * 1024,
                 reload_every: Duration::from_secs(1),
             },
         )
@@ -524,6 +482,21 @@ mod tests {
             &e.tenant("delta").unwrap().program,
             &e.base.program_arc()
         ));
+    }
+
+    #[test]
+    fn a_project_can_have_many_exceptions() {
+        let dir = TempDir::new("many");
+        let list: Vec<String> = (0..200).map(|i| format!("942100=/page{i}")).collect();
+        dir.write(
+            "alpha",
+            &serde_json::json!({ "exceptions": list }).to_string(),
+        );
+        let e = engine(&dir);
+        e.reload();
+        assert!(e.tenant("alpha").unwrap().healthy);
+        assert!(!blocks(&e, "alpha", "/page0/attack") && !blocks(&e, "alpha", "/page199/attack"));
+        assert!(blocks(&e, "alpha", "/page200/attack"));
     }
 
     #[test]
@@ -593,20 +566,6 @@ mod tests {
         ] {
             assert_eq!(tenant_of_file(name, f), None, "{name}");
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn one_project_cannot_take_the_memory_of_the_others() {
-        let dir = TempDir::new("budget");
-        let e = engine(&dir);
-        let noisy = e.usage("noisy");
-        let quiet = e.usage("quiet");
-        let held = e.reserve(&noisy, 16 * 1024).await;
-        assert!(held.is_some());
-        assert!(e.reserve(&noisy, 1024).await.is_none());
-        assert!(e.reserve(&quiet, 16 * 1024).await.is_some());
-        drop(held);
-        assert!(e.reserve(&noisy, 1024 * 1024).await.is_some());
     }
 
     #[test]

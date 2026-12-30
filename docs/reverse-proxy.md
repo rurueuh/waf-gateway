@@ -26,6 +26,7 @@ If you already have Traefik, nginx or Envoy, use [`authz`](forward-auth.md) inst
 |---|---|
 | `403` | blocked by a rule |
 | `413` | body too large |
+| `503` | too many large bodies at the same time |
 | `502` | the application cannot be reached |
 | `504` | the application did not answer within 60 seconds |
 

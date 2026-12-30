@@ -1,5 +1,6 @@
 use crate::block;
 use crate::error::ProxyError;
+use crate::gate::{Gate, Limits, Refused, Share};
 use crate::metrics::Metrics;
 use crate::pipeline::{http_version, would_block};
 use crate::proxy::status_response;
@@ -8,7 +9,7 @@ use bytes::{Bytes, BytesMut};
 use http::request::Parts;
 use http::{HeaderValue, Method, StatusCode};
 use http_body_util::{BodyExt, Full};
-use hyper::body::Incoming;
+use hyper::body::{Body, Incoming};
 use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -42,6 +43,8 @@ pub struct AuthzEngine {
     binary_uploads: bool,
     metrics: Arc<Metrics>,
     block_page: Arc<str>,
+    gate: Arc<Gate>,
+    share: Arc<Share>,
 }
 
 impl AuthzEngine {
@@ -52,7 +55,10 @@ impl AuthzEngine {
         disabled: Vec<u32>,
         block_page: Option<String>,
     ) -> Self {
+        let gate = Gate::new(Limits::one_application());
         Self {
+            share: Arc::new(gate.share()),
+            gate: Arc::new(gate),
             program: Arc::new(program),
             source: Arc::from(source),
             config,
@@ -74,6 +80,13 @@ impl AuthzEngine {
         self
     }
 
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        let gate = Gate::new(limits);
+        self.share = Arc::new(gate.share());
+        self.gate = Arc::new(gate);
+        self
+    }
+
     pub fn program(&self) -> &Program {
         &self.program
     }
@@ -90,12 +103,16 @@ impl AuthzEngine {
         self.program.clone()
     }
 
-    pub(crate) fn block_page(&self) -> &str {
-        &self.block_page
+    pub(crate) fn block_page(&self) -> Arc<str> {
+        self.block_page.clone()
+    }
+
+    pub(crate) fn gate(&self) -> Arc<Gate> {
+        self.gate.clone()
     }
 
     fn compile_combined(&self, custom: &str) -> Result<Program, DslError> {
-        self.compile_for(custom, &self.disabled, &self.exceptions)
+        self.compile_for(custom, &[], &[])
     }
 
     pub(crate) fn compile_for(
@@ -109,22 +126,55 @@ impl AuthzEngine {
         src.push_str(&self.source);
         src.push('\n');
         src.push_str(custom);
+        let disabled = [&self.disabled[..], disabled].concat();
+        let exceptions = [&self.exceptions[..], exceptions].concat();
         waf_dsl::compile_str_with_exceptions(
             &src,
             self.config.detector_threshold as i64,
-            disabled,
-            exceptions,
+            &disabled,
+            &exceptions,
         )
     }
 }
 
 pub(crate) struct Scope<'a> {
-    pub program: &'a Program,
+    pub program: &'a Arc<Program>,
     pub config: EngineConfig,
     pub metrics: &'a Metrics,
     pub block_page: &'a str,
     pub project: Option<&'a str>,
     pub binary_uploads: bool,
+    pub gate: &'a Gate,
+    pub share: &'a Share,
+}
+
+struct Head {
+    parts: Parts,
+    fwd: Forwarded,
+}
+
+impl Head {
+    fn size(&self) -> usize {
+        let headers = self.parts.headers.values().map(|v| v.len() + 1);
+        self.fwd.uri.len() + headers.sum::<usize>()
+    }
+}
+
+pub(crate) fn warn_about_large_bodies(
+    gate: &Gate,
+    program: &Program,
+    config: EngineConfig,
+    project: Option<&str>,
+) {
+    let largest = gate.largest_body(program);
+    if largest < config.max_body_inspect {
+        tracing::warn!(
+            project,
+            max_body = config.max_body_inspect,
+            largest,
+            "these rules need more memory than allowed for the largest bodies, which are refused"
+        );
+    }
 }
 
 pub async fn serve_authz(addr: SocketAddr, engine: AuthzEngine) -> Result<(), ProxyError> {
@@ -134,6 +184,7 @@ pub async fn serve_authz(addr: SocketAddr, engine: AuthzEngine) -> Result<(), Pr
         mode = mode_label(engine.config.mode),
         "waf-gateway forward-auth listening"
     );
+    warn_about_large_bodies(&engine.gate, &engine.program, engine.config, None);
     serve_requests(addr, move |req| handle(engine.clone(), req)).await
 }
 
@@ -240,6 +291,8 @@ async fn handle(engine: AuthzEngine, req: Request<Incoming>) -> Response<Full<By
                 block_page: &engine.block_page,
                 project: None,
                 binary_uploads: engine.binary_uploads,
+                gate: &engine.gate,
+                share: &engine.share,
             };
             let mode = p.trim_start_matches("/check").trim_start_matches('/');
             check(scope, mode, req).await
@@ -358,26 +411,80 @@ pub(crate) async fn check(
     config.mode = mode;
     let enforce = mode == Mode::Enforce;
 
+    let expected = req
+        .body()
+        .size_hint()
+        .upper()
+        .map_or(config.max_body_inspect, |n| {
+            usize::try_from(n).map_or(config.max_body_inspect, |n| n.min(config.max_body_inspect))
+        });
+    let held = match scope.gate.hold_body(scope.share, expected).await {
+        Ok(held) => held,
+        Err(refused) => return refuse(&scope, refused, expected, req.into_body(), &config).await,
+    };
+
     let (parts, incoming) = req.into_parts();
     let fwd = Forwarded::from_parts(&parts);
-    let mut verdict = evaluate_head(scope.program, config, &parts, &fwd);
+    let head = Arc::new(Head { parts, fwd });
+    let head_size = head.size();
+    let evaluated = {
+        let (program, head) = (scope.program.clone(), head.clone());
+        let work = move || evaluate_head(&program, config, &head.parts, &head.fwd);
+        let phase = (scope.program.as_ref(), Phase::Headers);
+        scope
+            .gate
+            .inspect(scope.share, phase, head_size, 0, work)
+            .await
+    };
+    let mut verdict = match evaluated {
+        Ok(verdict) => verdict,
+        Err(refused) => return refuse(&scope, refused, expected, incoming, &config).await,
+    };
     if enforce && verdict.is_blocking() {
         discard(incoming, config.max_body_inspect).await;
     } else {
-        let body = match buffer_prefix(incoming, config.max_body_inspect).await {
+        let body = match buffer_prefix(incoming, config.max_body_inspect, expected).await {
             Ok(b) => b,
             Err(err) => {
                 tracing::warn!(error = %err, "forwarded body read failed");
                 return status_response(StatusCode::BAD_REQUEST, "{\"error\":\"body\"}\n");
             }
         };
-        let body = if scope.binary_uploads {
-            uploads::without_binary_uploads(&parts.headers, body)
-        } else {
-            body
+        let read = body.len();
+        if read > scope.gate.largest_body(scope.program) {
+            tracing::warn!(
+                project = scope.project,
+                bytes = read,
+                "body too large for these rules"
+            );
+            return Refused::TooLarge.response();
+        }
+        let copied = if scope.binary_uploads { read } else { 0 };
+        let (program, seen) = (scope.program.clone(), head.clone());
+        let work = move || {
+            let body = if copied > 0 {
+                uploads::without_binary_uploads(&seen.parts.headers, body)
+            } else {
+                body
+            };
+            evaluate_body(&program, config, &seen.parts, &seen.fwd, body, &mut verdict);
+            drop(held);
+            verdict
         };
-        evaluate_body(scope.program, config, &parts, &fwd, body, &mut verdict);
+        let phase = (scope.program.as_ref(), Phase::Body);
+        verdict = match scope
+            .gate
+            .inspect(scope.share, phase, head_size + read, copied, work)
+            .await
+        {
+            Ok(verdict) => verdict,
+            Err(refused) => {
+                tracing::warn!(project = scope.project, bytes = read, "body not inspected");
+                return refused.response();
+            }
+        };
     }
+    let Head { parts, fwd } = head.as_ref();
 
     let blocked = enforce && verdict.is_blocking();
     let flagged = would_block(&verdict);
@@ -445,6 +552,18 @@ pub(crate) async fn check(
         );
     }
     pass_response(&verdict, &request_id, flagged)
+}
+
+async fn refuse(
+    scope: &Scope<'_>,
+    refused: Refused,
+    bytes: usize,
+    body: Incoming,
+    config: &EngineConfig,
+) -> Response<Full<Bytes>> {
+    tracing::warn!(project = scope.project, bytes, "body budget exhausted");
+    discard(body, config.max_body_inspect).await;
+    refused.response()
 }
 
 fn pass_response(verdict: &Verdict, request_id: &str, flagged: bool) -> Response<Full<Bytes>> {
@@ -516,7 +635,16 @@ async fn validate(engine: &AuthzEngine, req: Request<Incoming>) -> Response<Full
         Ok(t) => t,
         Err(r) => return *r,
     };
-    match engine.compile_combined(&custom) {
+    let compiled = {
+        let compiler = engine.clone();
+        let work = move || compiler.compile_combined(&custom);
+        engine.gate.run(&engine.share, TOOL_BODY_LIMIT, work).await
+    };
+    let compiled = match compiled {
+        Ok(compiled) => compiled,
+        Err(refused) => return refused.response(),
+    };
+    match compiled {
         Ok(program) => {
             let base: HashSet<u32> = engine.program.rules.iter().map(|r| r.id).collect();
             let rules = program
@@ -593,7 +721,7 @@ async fn scan(engine: &AuthzEngine, req: Request<Incoming>) -> Response<Full<Byt
         Ok(t) => t,
         Err(r) => return *r,
     };
-    let scan: ScanRequest = match serde_json::from_str(&raw) {
+    let mut scan: ScanRequest = match serde_json::from_str(&raw) {
         Ok(s) => s,
         Err(err) => {
             return status_response(
@@ -605,16 +733,30 @@ async fn scan(engine: &AuthzEngine, req: Request<Incoming>) -> Response<Full<Byt
     let program: Arc<Program> = if scan.rules.trim().is_empty() {
         engine.program.clone()
     } else {
-        match engine.compile_combined(&scan.rules) {
-            Ok(p) => Arc::new(p),
-            Err(err) => {
+        let compiler = engine.clone();
+        let rules = std::mem::take(&mut scan.rules);
+        let work = move || compiler.compile_combined(&rules);
+        match engine.gate.run(&engine.share, TOOL_BODY_LIMIT, work).await {
+            Ok(Ok(p)) => Arc::new(p),
+            Ok(Err(err)) => {
                 return status_response(
                     StatusCode::BAD_REQUEST,
                     &format!("{{\"error\":{}}}\n", serde_json::json!(err.to_string())),
                 )
             }
+            Err(refused) => return refused.response(),
         }
     };
+    let memory = program.scratch_limit(Phase::Body, raw.len());
+    let config = engine.config;
+    let work = move || scan_result(&program, config, scan);
+    match engine.gate.run(&engine.share, memory, work).await {
+        Ok(result) => json_response(StatusCode::OK, &result),
+        Err(refused) => refused.response(),
+    }
+}
+
+fn scan_result(program: &Program, mut config: EngineConfig, scan: ScanRequest) -> ScanResponse {
     let mut builder = RequestView::builder()
         .method(Bytes::from(scan.method.into_bytes()))
         .target(Bytes::from(scan.uri.into_bytes()))
@@ -628,7 +770,6 @@ async fn scan(engine: &AuthzEngine, req: Request<Incoming>) -> Response<Full<Byt
         );
     }
     let view = builder.body(Bytes::from(scan.body.into_bytes())).build();
-    let mut config = engine.config;
     config.mode = Mode::Monitor;
     let ctx = ExecutionContext::new(view, config);
     let verdict = program.evaluate(&ctx);
@@ -647,18 +788,15 @@ async fn scan(engine: &AuthzEngine, req: Request<Incoming>) -> Response<Full<Byt
             }
         })
         .collect();
-    json_response(
-        StatusCode::OK,
-        &ScanResponse {
-            decision: if would_block(&verdict) {
-                "block"
-            } else {
-                "allow"
-            },
-            anomaly_score: verdict.anomaly_score,
-            hits,
+    ScanResponse {
+        decision: if would_block(&verdict) {
+            "block"
+        } else {
+            "allow"
         },
-    )
+        anomaly_score: verdict.anomaly_score,
+        hits,
+    }
 }
 
 async fn read_text(body: Incoming) -> Result<String, Box<Response<Full<Bytes>>>> {
@@ -696,8 +834,12 @@ async fn buffer_strict(mut body: Incoming, limit: usize) -> Result<Bytes, ProxyE
     Ok(buf.freeze())
 }
 
-async fn buffer_prefix(mut body: Incoming, limit: usize) -> Result<Bytes, ProxyError> {
-    let mut buf = BytesMut::new();
+async fn buffer_prefix(
+    mut body: Incoming,
+    limit: usize,
+    expected: usize,
+) -> Result<Bytes, ProxyError> {
+    let mut buf = BytesMut::with_capacity(expected);
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(|e| ProxyError::Body(e.to_string()))?;
         if let Ok(data) = frame.into_data() {
@@ -1061,5 +1203,153 @@ mod tests {
         client.write_all(&half).await.unwrap();
         client.read_exact(&mut answer).await.unwrap();
         assert_eq!(&answer, b"HTTP/1.1 403");
+    }
+
+    const MARKER: &str = r#"
+        rule "marker" { id 1 phase uri when query contains "marker" { block } }
+        rule "body-marker" { id 2 phase body when param_values(body) contains "marker" { block } }
+        rule "words" { id 3 phase body when sqli(param_values(body)) { log } }
+    "#;
+
+    fn marker_engine(limits: Limits) -> AuthzEngine {
+        AuthzEngine::new(
+            waf_dsl::compile_str(MARKER).unwrap(),
+            MARKER.to_owned(),
+            EngineConfig {
+                max_body_inspect: 4 * 1024 * 1024,
+                ..EngineConfig::default()
+            },
+            Vec::new(),
+            None,
+        )
+        .with_limits(limits)
+    }
+
+    async fn listen(engine: AuthzEngine) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(serve_until(
+            listener,
+            move |req| handle(engine.clone(), req),
+            std::future::pending(),
+            DRAIN,
+        ));
+        addr
+    }
+
+    async fn status(addr: SocketAddr, method: &str, path: &str, body: &[u8]) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let head = format!(
+            "{method} {path} HTTP/1.1\r\nhost: waf\r\ncontent-length: {}\r\n\r\n",
+            body.len()
+        );
+        client.write_all(head.as_bytes()).await.unwrap();
+        client.write_all(body).await.unwrap();
+        let mut answer = [0u8; 12];
+        client.read_exact(&mut answer).await.unwrap();
+        std::str::from_utf8(&answer[9..]).unwrap().parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn health_is_answered_while_a_large_body_is_inspected() {
+        let rules = waf_rules::source() + MARKER;
+        let config = EngineConfig {
+            max_body_inspect: 4 * 1024 * 1024,
+            ..EngineConfig::default()
+        };
+        let program = waf_dsl::compile_str(&rules).unwrap();
+        let engine = AuthzEngine::new(program, rules, config, Vec::new(), None);
+        let addr = listen(engine).await;
+        let body = format!("q={}marker", "a,1 ".repeat(200_000));
+        let begin = std::time::Instant::now();
+        let check = tokio::spawn(async move {
+            let answer = status(addr, "POST", "/check", body.as_bytes()).await;
+            (answer, begin.elapsed())
+        });
+        let mut slowest = Duration::ZERO;
+        while !check.is_finished() {
+            let asked = std::time::Instant::now();
+            assert_eq!(status(addr, "GET", "/healthz", b"").await, 200);
+            slowest = slowest.max(asked.elapsed());
+        }
+        let (answer, whole) = check.await.unwrap();
+        assert_eq!(answer, 403);
+        assert!(slowest * 3 < whole, "{slowest:?} of {whole:?}");
+    }
+
+    #[tokio::test]
+    async fn bodies_wait_for_memory_and_all_are_inspected() {
+        let engine = marker_engine(Limits {
+            body_budget: 1024 * 1024,
+            decode_budget: 4 * 1024 * 1024,
+            parallel: 2,
+            shared: false,
+        });
+        let addr = listen(engine).await;
+        let mut checks = Vec::new();
+        for i in 0..12 {
+            let end = if i % 2 == 0 { "marker" } else { "nothing" };
+            let body = format!("q={}{end}", "word ".repeat(100_000));
+            checks.push(tokio::spawn(async move {
+                status(addr, "POST", "/check", body.as_bytes()).await
+            }));
+        }
+        for (i, check) in checks.into_iter().enumerate() {
+            assert_eq!(check.await.unwrap(), if i % 2 == 0 { 403 } else { 200 });
+        }
+    }
+
+    #[tokio::test]
+    async fn a_body_that_needs_more_memory_than_allowed_is_refused() {
+        let engine = marker_engine(Limits {
+            decode_budget: 1024 * 1024,
+            ..Limits::one_application()
+        });
+        let largest = engine.gate.largest_body(&engine.program);
+        let addr = listen(engine).await;
+        let body = vec![b'a'; largest + 1];
+        assert_eq!(status(addr, "POST", "/check", &body).await, 413);
+        assert_eq!(status(addr, "POST", "/check", &body[1..]).await, 200);
+    }
+
+    #[test]
+    fn the_default_limits_fit_the_largest_bodies() {
+        let program = waf_dsl::compile_str(&waf_rules::source()).unwrap();
+        for limits in [Limits::one_application(), Limits::several_projects()] {
+            assert!(Gate::new(limits).largest_body(&program) >= 9_999_999);
+        }
+    }
+
+    #[test]
+    fn lists_of_the_service_and_of_the_project_are_merged() {
+        let base = [waf_dsl::PathException::new(1, "/base").unwrap()];
+        let engine = AuthzEngine::new(
+            waf_dsl::compile_str_with_exceptions(MARKER, 50, &[2], &base).unwrap(),
+            MARKER.to_owned(),
+            EngineConfig::default(),
+            vec![2],
+            None,
+        )
+        .with_exceptions(base.to_vec());
+        let own = [waf_dsl::PathException::new(1, "/own").unwrap()];
+        let program = engine.compile_for("", &[3], &own).unwrap();
+        assert_eq!(program.rules.iter().map(|r| r.id).collect::<Vec<_>>(), [1]);
+        for (path, decision) in [
+            ("/base", Decision::Allow),
+            ("/own", Decision::Allow),
+            ("/other", Decision::Block),
+        ] {
+            let view = RequestView::builder()
+                .target(Bytes::from(format!("{path}?marker")))
+                .build();
+            let ctx = ExecutionContext::new(view, EngineConfig::default());
+            assert_eq!(program.evaluate(&ctx).decision, decision, "{path}");
+        }
+        let checked = engine.compile_combined("").unwrap();
+        assert_eq!(
+            checked.rules.iter().map(|r| r.id).collect::<Vec<_>>(),
+            [1, 3]
+        );
     }
 }

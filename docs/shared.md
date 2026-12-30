@@ -47,5 +47,17 @@ The folder is read again every 2 seconds (`--reload-every`).
 
 ## Memory
 
-All request bodies together can use 128 MiB (`--body-budget`), and one project a quarter of it. A request that
-waits for more than 5 seconds gets `503`.
+| Option | Default | Largest part of one project |
+|---|---|---|
+| `--body-budget` | 128 MiB of request bodies held at once | a quarter |
+| `--decode-budget` | 224 MiB used at once to decode them | half |
+
+Bodies are checked on separate threads, on half of the cores at most, and one project gets a quarter of these
+threads. A body of 16 KiB or less does not wait. A request that waits for more than 5 seconds gets `503`.
+
+With the default values, a memory limit of 512 MiB is enough. The included rules need about 5 times the size of a
+body, and rules with many decoding functions need more. When a body needs more than the whole decode budget, it is
+refused with `413`, and a warning at the start gives the largest size.
+
+A project can have 1000 path exceptions. The options `--disable` and `--except` of the service apply to every
+project, in addition to its own lists.

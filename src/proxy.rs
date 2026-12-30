@@ -1,5 +1,6 @@
 use crate::block;
 use crate::error::ProxyError;
+use crate::gate::{Gate, Limits, Share};
 use crate::pipeline::{self, Inspected, Outcome};
 use bytes::Bytes;
 use http::{HeaderMap, StatusCode, Uri};
@@ -91,6 +92,8 @@ pub struct WafEngine {
     upstream_timeout: Duration,
     client: Client<HttpConnector, Full<Bytes>>,
     block_page: Arc<str>,
+    gate: Arc<Gate>,
+    share: Arc<Share>,
 }
 
 impl WafEngine {
@@ -102,7 +105,10 @@ impl WafEngine {
     ) -> Self {
         let base = upstream_base.into().trim_end_matches('/').to_string();
         let client = Client::builder(TokioExecutor::new()).build_http();
+        let gate = Gate::new(Limits::one_application());
         Self {
+            share: Arc::new(gate.share()),
+            gate: Arc::new(gate),
             program: Arc::new(program),
             config,
             upstream_base: Arc::from(base),
@@ -172,7 +178,8 @@ async fn handle(
         .to_owned();
     let json = block::wants_json(req.headers());
 
-    match pipeline::inspect(&engine.program, engine.config, peer, req).await {
+    let limits = (engine.gate.as_ref(), engine.share.as_ref());
+    match pipeline::inspect(&engine.program, engine.config, peer, limits, req).await {
         Ok(Outcome::Allow(inspected)) => {
             if engine.config.mode == Mode::Monitor && pipeline::would_block(&inspected.verdict) {
                 tracing::info!(
@@ -209,6 +216,10 @@ async fn handle(
             StatusCode::PAYLOAD_TOO_LARGE,
             &format!("{{\"error\":\"body exceeds {limit} bytes\"}}\n"),
         ))),
+        Err(ProxyError::Refused(refused)) => {
+            tracing::warn!(%peer, %path, reason = %refused, "request not inspected");
+            Ok(buffered(refused.response()))
+        }
         Err(err) => {
             tracing::warn!(error = %err, "inspection failure");
             Ok(buffered(status_response(

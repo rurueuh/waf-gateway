@@ -41,6 +41,7 @@ You can add your own rule files or folders at the end of each command.
 | `--threshold` | from which confidence a detector matches (50) |
 | `--anomaly` | from which score a request is blocked (100) |
 | `--max-body` | how many bytes of the body are checked (131072) |
+| `--body-budget`, `--decode-budget` | MiB of memory for the bodies checked at the same time (`authz` and `shared`) |
 | `--no-builtin-rules` | use only your own rules |
 | `--block-page` | your own HTML page |
 | `--log-format json` | logs as JSON |

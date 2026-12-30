@@ -1,55 +1,71 @@
 use crate::error::ProxyError;
+use crate::gate::{Gate, Share};
 use bytes::{Bytes, BytesMut};
 use http::request::Parts;
 use http::Version;
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use waf_core::{
     Action, EngineConfig, ExecutionContext, HttpVersion, Mode, Phase, Program, RequestView, Verdict,
 };
 
-pub struct Inspected {
+pub(crate) struct Inspected {
     pub parts: Parts,
     pub body: Bytes,
     pub verdict: Verdict,
 }
 
-pub enum Outcome {
+pub(crate) enum Outcome {
     Allow(Box<Inspected>),
     Block(Verdict),
 }
 
-pub async fn inspect(
-    program: &Program,
+pub(crate) async fn inspect(
+    program: &Arc<Program>,
     config: EngineConfig,
     peer: SocketAddr,
+    (gate, share): (&Gate, &Share),
     req: hyper::Request<Incoming>,
 ) -> Result<Outcome, ProxyError> {
     let (parts, incoming) = req.into_parts();
     let enforce = config.mode == Mode::Enforce;
 
-    let pre_view = build_view(&parts, Bytes::new(), peer);
-    let pre_ctx = ExecutionContext::new(pre_view, config);
-    let mut verdict = Verdict::default();
-
-    program.execute_into(Phase::Uri, &pre_ctx, &mut verdict);
+    let view = build_view(&parts, Bytes::new(), peer);
+    let head_size = view.head_size();
+    let head_program = program.clone();
+    let work = move || {
+        let ctx = ExecutionContext::new(view, config);
+        let mut verdict = Verdict::default();
+        head_program.execute_into(Phase::Uri, &ctx, &mut verdict);
+        if !(enforce && verdict.is_blocking()) {
+            head_program.execute_into(Phase::Headers, &ctx, &mut verdict);
+        }
+        verdict
+    };
+    let mut verdict = gate
+        .inspect(share, (program, Phase::Headers), head_size, 0, work)
+        .await?;
     if enforce && verdict.is_blocking() {
         return Ok(Outcome::Block(verdict));
     }
-    program.execute_into(Phase::Headers, &pre_ctx, &mut verdict);
-    if enforce && verdict.is_blocking() {
-        return Ok(Outcome::Block(verdict));
-    }
-    drop(pre_ctx);
 
-    let body = buffer_body(incoming, config.max_body_inspect).await?;
+    let limit = config.max_body_inspect.min(gate.largest_body(program));
+    let body = buffer_body(incoming, limit).await?;
 
-    let body_view = build_view(&parts, body.clone(), peer);
-    let body_ctx = ExecutionContext::new(body_view, config);
-    program.execute_into(Phase::Body, &body_ctx, &mut verdict);
-    verdict.apply_anomaly_threshold(config.anomaly_block_threshold);
-    drop(body_ctx);
+    let view = build_view(&parts, body.clone(), peer);
+    let body_program = program.clone();
+    let work = move || {
+        let ctx = ExecutionContext::new(view, config);
+        body_program.execute_into(Phase::Body, &ctx, &mut verdict);
+        verdict.apply_anomaly_threshold(config.anomaly_block_threshold);
+        verdict
+    };
+    let size = head_size + body.len();
+    let verdict = gate
+        .inspect(share, (program, Phase::Body), size, 0, work)
+        .await?;
 
     if enforce && verdict.is_blocking() {
         return Ok(Outcome::Block(verdict));
