@@ -31,6 +31,8 @@ use waf_dsl::DslError;
 
 const TOOL_BODY_LIMIT: usize = 1024 * 1024;
 const LOGGED_URI_LIMIT: usize = 512;
+const LOGGED_ID_LIMIT: usize = 128;
+const EVENT_STREAM: &str = "text/event-stream";
 const DRAIN: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
@@ -551,7 +553,56 @@ pub(crate) async fn check(
             scope.block_page,
         );
     }
+    if let Some(live) = Live::of(parts) {
+        let path = fwd.uri.split(|&b| b == b'?').next().unwrap_or(&[]);
+        tracing::info!(
+            event = "live",
+            kind = live.kind,
+            id = %live.id,
+            project = scope.project,
+            host = %host,
+            uri = %truncate(&lossy(path), LOGGED_URI_LIMIT),
+            server = %live.server,
+            "live connection"
+        );
+    }
     pass_response(&verdict, &request_id, flagged)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Live {
+    kind: &'static str,
+    id: String,
+    server: String,
+}
+
+impl Live {
+    fn of(parts: &Parts) -> Option<Self> {
+        let header = |name: &str| {
+            let value = parts.headers.get(name)?;
+            Some(truncate(&lossy(value.as_bytes()), LOGGED_ID_LIMIT))
+        };
+        let key = header("sec-websocket-key");
+        let streams = || {
+            parts.headers.get_all(http::header::ACCEPT).iter().any(|v| {
+                lossy(v.as_bytes())
+                    .to_ascii_lowercase()
+                    .contains(EVENT_STREAM)
+            })
+        };
+        let kind = if key.is_some() {
+            "websocket"
+        } else if streams() {
+            "events"
+        } else {
+            return None;
+        };
+        Some(Self {
+            kind,
+            id: key.unwrap_or_default(),
+            server: header("x-forwarded-server").unwrap_or_default(),
+        })
+    }
 }
 
 async fn refuse(
@@ -972,6 +1023,29 @@ mod tests {
         assert_eq!(view.scheme(), b"https");
         assert_eq!(view.remote_addr(), b"203.0.113.9");
         assert_eq!(view.user_agent(), Some(&b"curl/8"[..]));
+    }
+
+    #[test]
+    fn live_connections_are_recognised() {
+        let live = |headers: &[(&str, &str)]| Live::of(&parts(headers));
+        let socket = live(&[
+            ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+            ("x-forwarded-server", "proxy-1"),
+        ]);
+        assert_eq!(
+            socket,
+            Some(Live {
+                kind: "websocket",
+                id: "dGhlIHNhbXBsZSBub25jZQ==".to_owned(),
+                server: "proxy-1".to_owned(),
+            })
+        );
+        let events = live(&[("accept", "application/json, Text/Event-Stream;q=0.9")]);
+        assert_eq!(events.map(|l| l.kind), Some("events"));
+        let long = live(&[("sec-websocket-key", &"a".repeat(5000))]).unwrap();
+        assert!(long.id.len() < 200);
+        assert_eq!(live(&[("accept", "text/html,*/*;q=0.8")]), None);
+        assert_eq!(live(&[]), None);
     }
 
     #[test]

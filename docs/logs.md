@@ -17,8 +17,8 @@ it.
 
 `RUST_LOG` sets the level, `info` by default. `--log-format json` writes one JSON object per line.
 
-`authz` and `shared` write a `waf decision` line when at least one rule matches. Other requests are not
-logged.
+`authz` and `shared` write a `waf decision` line when at least one rule matches, and a `live connection` line
+when a WebSocket or an event stream may open. Other requests are not logged.
 
 | Field | Meaning |
 |---|---|
@@ -31,6 +31,18 @@ logged.
 | `project` | `shared` only |
 
 The address contains the query, so it can contain personal data.
+
+A `live connection` line is written when the request is accepted. The gateway does not see the end of the
+connection. Compare the line with the access log of your proxy to know which ones are still open.
+
+| Field | Meaning |
+|---|---|
+| `event` | `live` |
+| `kind` | `websocket` or `events` |
+| `id` | the `Sec-WebSocket-Key` header, empty for an event stream |
+| `host`, `uri` | the request, without the query |
+| `server` | the `X-Forwarded-Server` header, the name of the proxy |
+| `project` | `shared` only |
 
 `serve` logs blocked requests with the request ID, client, method, path, rules and score. It does not log the
 query.
