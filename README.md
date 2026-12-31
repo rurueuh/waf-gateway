@@ -53,6 +53,7 @@ You can add your own rule files or folders at the end of each command.
 - [Behind Traefik, nginx or Envoy](docs/forward-auth.md)
 - [One instance for several projects](docs/shared.md)
 - [Reverse proxy](docs/reverse-proxy.md)
+- [Coraza instead of the WAF engine](docs/coraza.md)
 - [Logs, metrics and block page](docs/logs.md)
 - [Tests](docs/tests.md)
 - Kubernetes examples: [one application](examples/kubernetes/authz.yaml), [several projects](examples/kubernetes/shared.yaml)

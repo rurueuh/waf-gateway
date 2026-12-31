@@ -9,45 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-pub const DEFAULT_PAGE: &str = r#"<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>Request blocked</title>
-<style>
-  :root { color-scheme: light dark; --bg:#f5f6f8; --card:#ffffff; --fg:#1a1d24; --muted:#5b6474; --line:#e3e6ec; --accent:#b91c1c; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#0b0d12; --card:#13161d; --fg:#e6e8ee; --muted:#8b93a7; --line:#252a35; --accent:#f87171; } }
-  * { box-sizing: border-box; }
-  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; background:var(--bg); color:var(--fg); font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
-  main { width:100%; max-width:520px; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:32px 32px 28px; }
-  .badge { display:inline-flex; align-items:center; gap:8px; color:var(--accent); font-weight:700; font-size:13px; letter-spacing:.08em; text-transform:uppercase; }
-  .badge svg { width:18px; height:18px; }
-  h1 { margin:14px 0 8px; font-size:24px; line-height:1.25; }
-  p { margin:0 0 14px; color:var(--muted); }
-  dl { margin:22px 0 0; padding-top:18px; border-top:1px solid var(--line); display:grid; grid-template-columns:auto 1fr; gap:8px 16px; font-size:14px; }
-  dt { color:var(--muted); }
-  dd { margin:0; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; word-break:break-all; }
-  dd.id { font-weight:700; font-size:15px; letter-spacing:.04em; user-select:all; }
-  footer { margin-top:22px; font-size:12px; color:var(--muted); }
-</style>
-</head>
-<body>
-<main role="main">
-  <span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3z"/><path d="m9 9 6 6M15 9l-6 6"/></svg>Request blocked</span>
-  <h1>This request was blocked by the web application firewall.</h1>
-  <p>The request matched a security rule and was not delivered to the application. If you believe this is a mistake, contact the site owner and give them the request ID below.</p>
-  <dl>
-    <dt>Request ID</dt><dd class="id">{{REQUEST_ID}}</dd>
-    <dt>Host</dt><dd>{{HOST}}</dd>
-    <dt>Time</dt><dd>{{TIME}}</dd>
-  </dl>
-  <footer>Protected by waf-gateway</footer>
-</main>
-</body>
-</html>
-"#;
+pub const DEFAULT_PAGE: &str = include_str!("../coraza/page.html");
 
 pub fn request_id() -> String {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);

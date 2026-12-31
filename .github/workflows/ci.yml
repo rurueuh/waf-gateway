@@ -24,8 +24,23 @@ jobs:
       - run: cargo test --workspace
       - run: ./scripts/e2e.sh
 
+  coraza:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: coraza
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: coraza/go.mod
+          cache-dependency-path: coraza/go.sum
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet -tags no_fs_access ./...
+      - run: go test -tags no_fs_access ./...
+
   image:
-    needs: check
+    needs: [check, coraza]
     if: github.event_name != 'pull_request'
     permissions:
       contents: read
