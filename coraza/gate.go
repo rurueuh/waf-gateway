@@ -13,12 +13,13 @@ import (
 const (
 	allBodies     = 128 << 20
 	projectBodies = 32 << 20
+	largeBody     = 16 << 10
 	longestWait   = 5 * time.Second
 )
 
 var errBusy = errors.New("too many requests at once")
 
-type share struct{ bodies, slots *semaphore.Weighted }
+type share struct{ bodies, slots, large *semaphore.Weighted }
 
 type gate struct {
 	all      share
@@ -27,7 +28,7 @@ type gate struct {
 }
 
 func newGate() *gate {
-	return &gate{all: share{semaphore.NewWeighted(allBodies), semaphore.NewWeighted(int64(slots()))}, projects: map[string]share{}}
+	return &gate{all: share{semaphore.NewWeighted(allBodies), semaphore.NewWeighted(int64(slots())), semaphore.NewWeighted(int64(slots() / 2))}, projects: map[string]share{}}
 }
 
 func slots() int { return max(2, runtime.NumCPU()/2) }
@@ -37,7 +38,7 @@ func (g *gate) of(project string) share {
 	defer g.mu.Unlock()
 	s, ok := g.projects[project]
 	if !ok {
-		s = share{semaphore.NewWeighted(projectBodies), semaphore.NewWeighted(int64(max(1, slots()/2)))}
+		s = share{semaphore.NewWeighted(projectBodies), semaphore.NewWeighted(int64(max(1, slots()/2))), semaphore.NewWeighted(1)}
 		g.projects[project] = s
 	}
 	return s
@@ -60,7 +61,14 @@ func (g *gate) holdBody(project string, bytes int) (func(), error) {
 	return take(g.of(project).bodies, g.all.bodies, int64(max(bytes, 1)))
 }
 
-func (g *gate) run(project string, work func() error) error {
+func (g *gate) run(project string, body int, work func() error) error {
+	if body > largeBody {
+		free, err := take(g.of(project).large, g.all.large, 1)
+		if err != nil {
+			return err
+		}
+		defer free()
+	}
 	free, err := take(g.of(project).slots, g.all.slots, 1)
 	if err != nil {
 		return err

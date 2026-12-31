@@ -374,3 +374,29 @@ func BenchmarkJSON100KB(b *testing.B) {
 		}
 	}
 }
+
+func TestLargeBodiesLeaveRoomForPages(t *testing.T) {
+	g := newGate()
+	started, end := make(chan struct{}), make(chan struct{})
+	go func() {
+		_ = g.run("shop", largeBody+1, func() error { close(started); <-end; return nil })
+	}()
+	<-started
+	large := make(chan struct{})
+	go func() {
+		_ = g.run("shop", largeBody+1, func() error { close(large); return nil })
+	}()
+	if err := g.run("blog", largeBody+1, func() error { return nil }); err != nil && slots() > 2 {
+		t.Fatal(err)
+	}
+	if err := g.run("shop", 0, func() error { return nil }); err != nil && slots() > 2 {
+		t.Fatal(err)
+	}
+	select {
+	case <-large:
+		t.Fatal("two large bodies of one project were read at once")
+	default:
+	}
+	close(end)
+	<-large
+}

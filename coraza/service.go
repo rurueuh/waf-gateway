@@ -71,7 +71,7 @@ func (s *service) check(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var v *verdict
-	err = s.gate.run(counted, func() error {
+	err = s.gate.run(counted, len(req.body), func() error {
 		v, err = s.tenants.engine.inspect(req, t)
 		return err
 	})

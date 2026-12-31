@@ -83,7 +83,7 @@ func (s *service) scan(w http.ResponseWriter, r *http.Request) {
 		req.header[textproto.CanonicalMIMEHeaderKey(name)] = []string{value}
 	}
 	var v *verdict
-	err = s.gate.run("tools", func() error {
+	err = s.gate.run("tools", len(req.body), func() error {
 		v, err = s.tenants.engine.inspect(req, t)
 		return err
 	})
