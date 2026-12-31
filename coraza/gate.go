@@ -15,6 +15,7 @@ const (
 	projectBodies = 32 << 20
 	largeBody     = 16 << 10
 	longestWait   = 5 * time.Second
+	largeWait     = 20 * time.Second
 )
 
 var errBusy = errors.New("too many requests at once")
@@ -44,8 +45,8 @@ func (g *gate) of(project string) share {
 	return s
 }
 
-func take(own, all *semaphore.Weighted, n int64) (func(), error) {
-	ctx, cancel := context.WithTimeout(context.Background(), longestWait)
+func take(own, all *semaphore.Weighted, n int64, wait time.Duration) (func(), error) {
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	if own.Acquire(ctx, n) != nil {
 		return nil, errBusy
@@ -58,18 +59,21 @@ func take(own, all *semaphore.Weighted, n int64) (func(), error) {
 }
 
 func (g *gate) holdBody(project string, bytes int) (func(), error) {
-	return take(g.of(project).bodies, g.all.bodies, int64(max(bytes, 1)))
+	if bytes <= largeBody {
+		return func() {}, nil
+	}
+	return take(g.of(project).bodies, g.all.bodies, int64(bytes), largeWait)
 }
 
 func (g *gate) run(project string, body int, work func() error) error {
 	if body > largeBody {
-		free, err := take(g.of(project).large, g.all.large, 1)
+		free, err := take(g.of(project).large, g.all.large, 1, largeWait)
 		if err != nil {
 			return err
 		}
 		defer free()
 	}
-	free, err := take(g.of(project).slots, g.all.slots, 1)
+	free, err := take(g.of(project).slots, g.all.slots, 1, longestWait)
 	if err != nil {
 		return err
 	}

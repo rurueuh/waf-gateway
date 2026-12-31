@@ -16,6 +16,7 @@ type request struct {
 	server string
 	header http.Header
 	body   []byte
+	cut    bool
 	vars   plugintypes.TransactionVariables
 }
 

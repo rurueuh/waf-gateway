@@ -66,10 +66,11 @@ func (s *service) check(w http.ResponseWriter, r *http.Request) {
 	}
 	defer free()
 	req := forwarded(r)
-	if req.body, err = io.ReadAll(io.LimitReader(r.Body, int64(t.maxBody))); err != nil {
+	if req.body, err = io.ReadAll(io.LimitReader(r.Body, int64(t.maxBody)+1)); err != nil {
 		answer(w, http.StatusBadRequest, map[string]string{"error": "body"})
 		return
 	}
+	req.shorten(t.maxBody)
 	var v *verdict
 	err = s.gate.run(counted, len(req.body), func() error {
 		v, err = s.tenants.engine.inspect(req, t)
@@ -159,7 +160,7 @@ func requestID() string {
 
 func cut(s string, n int) string {
 	if len(s) > n {
-		return strings.ToValidUTF8(s[:n], "")
+		return strings.ToValidUTF8(s[:n], "") + "…"
 	}
 	return s
 }

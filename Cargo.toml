@@ -46,10 +46,10 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 memchr = "2"
-waf-core = { git = "https://github.com/rurueuh/WAF", rev = "4d24c943695d859f67d0439309f1bfef9803fbab" }
-waf-dsl = { git = "https://github.com/rurueuh/WAF", rev = "4d24c943695d859f67d0439309f1bfef9803fbab" }
-waf-parsers = { git = "https://github.com/rurueuh/WAF", rev = "4d24c943695d859f67d0439309f1bfef9803fbab" }
-waf-rules = { git = "https://github.com/rurueuh/WAF", rev = "4d24c943695d859f67d0439309f1bfef9803fbab" }
+waf-core = { git = "https://github.com/rurueuh/WAF", rev = "6852d44b2816aeee6f792e69bb17c3254052a0e2" }
+waf-dsl = { git = "https://github.com/rurueuh/WAF", rev = "6852d44b2816aeee6f792e69bb17c3254052a0e2" }
+waf-parsers = { git = "https://github.com/rurueuh/WAF", rev = "6852d44b2816aeee6f792e69bb17c3254052a0e2" }
+waf-rules = { git = "https://github.com/rurueuh/WAF", rev = "6852d44b2816aeee6f792e69bb17c3254052a0e2" }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

@@ -11,7 +11,10 @@ import (
 	"github.com/corazawaf/coraza/v3/types"
 )
 
-const firstProtocolRule, lastProtocolRule = 200000, 200999
+const (
+	firstProtocolRule, lastProtocolRule = 200000, 200999
+	unreadableBody, ambiguousForm       = 200002, 200003
+)
 
 type hit struct {
 	ID       int    `json:"id"`
@@ -81,7 +84,7 @@ func (e *engine) inspect(r *request, t *tenant) (*verdict, error) {
 	for _, m := range tx.MatchedRules() {
 		id := m.Rule().ID()
 		info, known := e.names[id]
-		if !known || t.skips(id, r) {
+		if !known || t.skips(id, r) || r.cut && !r.json() && (id == unreadableBody || id == ambiguousForm) {
 			continue
 		}
 		points := info.Score
