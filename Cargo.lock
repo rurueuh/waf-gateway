@@ -756,7 +756,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 [[package]]
 name = "waf-core"
 version = "0.2.3"
-source = "git+https://github.com/rurueuh/WAF?rev=a7dba2b37fa164ef4b131a62f65954d907aa2a09#a7dba2b37fa164ef4b131a62f65954d907aa2a09"
+source = "git+https://github.com/rurueuh/WAF?rev=4d24c943695d859f67d0439309f1bfef9803fbab#4d24c943695d859f67d0439309f1bfef9803fbab"
 dependencies = [
  "aho-corasick",
  "bumpalo",
@@ -771,7 +771,7 @@ dependencies = [
 [[package]]
 name = "waf-dsl"
 version = "0.2.3"
-source = "git+https://github.com/rurueuh/WAF?rev=a7dba2b37fa164ef4b131a62f65954d907aa2a09#a7dba2b37fa164ef4b131a62f65954d907aa2a09"
+source = "git+https://github.com/rurueuh/WAF?rev=4d24c943695d859f67d0439309f1bfef9803fbab#4d24c943695d859f67d0439309f1bfef9803fbab"
 dependencies = [
  "aho-corasick",
  "bytes",
@@ -825,7 +825,7 @@ dependencies = [
 [[package]]
 name = "waf-parsers"
 version = "0.2.3"
-source = "git+https://github.com/rurueuh/WAF?rev=a7dba2b37fa164ef4b131a62f65954d907aa2a09#a7dba2b37fa164ef4b131a62f65954d907aa2a09"
+source = "git+https://github.com/rurueuh/WAF?rev=4d24c943695d859f67d0439309f1bfef9803fbab#4d24c943695d859f67d0439309f1bfef9803fbab"
 dependencies = [
  "bumpalo",
  "memchr",
@@ -834,7 +834,7 @@ dependencies = [
 [[package]]
 name = "waf-rules"
 version = "0.2.3"
-source = "git+https://github.com/rurueuh/WAF?rev=a7dba2b37fa164ef4b131a62f65954d907aa2a09#a7dba2b37fa164ef4b131a62f65954d907aa2a09"
+source = "git+https://github.com/rurueuh/WAF?rev=4d24c943695d859f67d0439309f1bfef9803fbab#4d24c943695d859f67d0439309f1bfef9803fbab"
 
 [[package]]
 name = "want"

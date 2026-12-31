@@ -1335,7 +1335,7 @@ mod tests {
         let program = waf_dsl::compile_str(&rules).unwrap();
         let engine = AuthzEngine::new(program, rules, config, Vec::new(), None);
         let addr = listen(engine).await;
-        let body = format!("q={}marker", "a,1 ".repeat(200_000));
+        let body = format!("q={}marker", "a,1 ".repeat(1_000_000));
         let begin = std::time::Instant::now();
         let check = tokio::spawn(async move {
             let answer = status(addr, "POST", "/check", body.as_bytes()).await;
