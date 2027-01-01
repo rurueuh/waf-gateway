@@ -23,23 +23,24 @@ var errBusy = errors.New("too many requests at once")
 type share struct{ bodies, slots, large *semaphore.Weighted }
 
 type gate struct {
+	slots    int
 	all      share
 	mu       sync.Mutex
 	projects map[string]share
 }
 
-func newGate() *gate {
-	return &gate{all: share{semaphore.NewWeighted(allBodies), semaphore.NewWeighted(int64(slots())), semaphore.NewWeighted(int64(slots() / 2))}, projects: map[string]share{}}
-}
+func newGate() *gate { return gateOf(max(2, runtime.NumCPU()/2)) }
 
-func slots() int { return max(2, runtime.NumCPU()/2) }
+func gateOf(slots int) *gate {
+	return &gate{slots: slots, all: share{semaphore.NewWeighted(allBodies), semaphore.NewWeighted(int64(slots)), semaphore.NewWeighted(int64(slots / 2))}, projects: map[string]share{}}
+}
 
 func (g *gate) of(project string) share {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	s, ok := g.projects[project]
 	if !ok {
-		s = share{semaphore.NewWeighted(projectBodies), semaphore.NewWeighted(int64(max(1, slots()/2))), semaphore.NewWeighted(1)}
+		s = share{semaphore.NewWeighted(projectBodies), semaphore.NewWeighted(int64(max(2, g.slots/2))), semaphore.NewWeighted(1)}
 		g.projects[project] = s
 	}
 	return s

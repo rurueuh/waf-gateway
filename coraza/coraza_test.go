@@ -376,27 +376,32 @@ func BenchmarkJSON100KB(b *testing.B) {
 }
 
 func TestLargeBodiesLeaveRoomForPages(t *testing.T) {
-	g := newGate()
-	started, end := make(chan struct{}), make(chan struct{})
-	go func() {
-		_ = g.run("shop", largeBody+1, func() error { close(started); <-end; return nil })
-	}()
-	<-started
-	large := make(chan struct{})
-	go func() {
-		_ = g.run("shop", largeBody+1, func() error { close(large); return nil })
-	}()
-	if err := g.run("blog", largeBody+1, func() error { return nil }); err != nil && slots() > 2 {
-		t.Fatal(err)
+	for _, slots := range []int{2, 3, 4, 16} {
+		t.Run(strconv.Itoa(slots), func(t *testing.T) {
+			g := gateOf(slots)
+			started, end, large := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			go func() {
+				_ = g.run("shop", largeBody+1, func() error { close(started); <-end; return nil })
+			}()
+			<-started
+			go func() { large <- g.run("shop", largeBody+1, func() error { return nil }) }()
+			if slots >= 4 {
+				if err := g.run("blog", largeBody+1, func() error { return nil }); err != nil {
+					t.Errorf("a large body of another project: %v", err)
+				}
+			}
+			if err := g.run("shop", 0, func() error { return nil }); err != nil {
+				t.Errorf("a page of the same project: %v", err)
+			}
+			select {
+			case <-large:
+				t.Error("two large bodies of one project were read at once")
+			default:
+			}
+			close(end)
+			if err := <-large; err != nil {
+				t.Errorf("the second large body: %v", err)
+			}
+		})
 	}
-	if err := g.run("shop", 0, func() error { return nil }); err != nil && slots() > 2 {
-		t.Fatal(err)
-	}
-	select {
-	case <-large:
-		t.Fatal("two large bodies of one project were read at once")
-	default:
-	}
-	close(end)
-	<-large
 }
